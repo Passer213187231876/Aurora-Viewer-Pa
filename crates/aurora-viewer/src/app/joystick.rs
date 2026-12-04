@@ -500,6 +500,12 @@ impl App {
         m.apply_avatar(i);
         if self.vr_camera.is_some() {
             i.joystick_pitch = 0.0;
+            // the view cannot tilt in VR: in Avatar mode the hand
+            // controllers' right stick pans the camera up and down instead,
+            // at their pan speeds (`Motion::vr_rise`)
+            if self.vr_mode == Some(crate::camera::VrView::Avatar) {
+                self.joystick.motion.avatar_pan += vr_stick_pan(m.vr_rise, &self.settings.gamepad);
+            }
         }
         // A console gamepad orbits the idle third-person camera with the
         // right stick; while translating, that same stick steers the avatar.
@@ -544,6 +550,9 @@ impl App {
                 if self.vr_focused {
                     axes[2] += (i32::from(keys.up) - i32::from(keys.down)) as f32;
                 }
+                // the hand controllers' right stick flies straight up and
+                // down, a full push as fast as the rise button
+                axes[2] += m.vr_rise * 2.0;
                 let forward = cam.forward();
                 let heading = glam::Vec3::new(forward.x, forward.y, 0.0).normalize_or(glam::Vec3::X);
                 cam.rotation = crate::joystick::flycam::Flycam::from_direction(cam.position, heading, glam::Vec3::Z, cam.fov).rotation;
@@ -1151,8 +1160,30 @@ pub(super) fn vr_sends_digital_turns(vr: bool, sitting: bool, grabbed: bool) -> 
     vr && (sitting || grabbed)
 }
 
+/// The hand controllers' right stick as a VR pan up (metres per second,
+/// negative down), along their pan speeds by how far it is pushed
+/// (`pan_speed`).
+fn vr_stick_pan(up: f32, profile: &crate::joystick::Settings) -> f32 {
+    if !up.is_finite() || up == 0.0 {
+        return 0.0;
+    }
+    crate::joystick::pan_speed(profile, up.abs().min(1.0), true, 0.0) * up.signum()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_vr_stick_up_pans_up_and_down_pans_down_at_the_pan_speeds() {
+        let profile = crate::joystick::Settings::gamepad_defaults();
+        assert_eq!(super::vr_stick_pan(0.0, &profile), 0.0);
+        let up = super::vr_stick_pan(1.0, &profile);
+        let down = super::vr_stick_pan(-0.3, &profile);
+        assert!(up > 0.0 && down < 0.0, "{up} {down}");
+        assert!((up - crate::joystick::pan_speed(&profile, 1.0, true, 0.0)).abs() < 1e-6);
+        assert!(up > -down, "farther is faster");
+        assert_eq!(super::vr_stick_pan(f32::NAN, &profile), 0.0);
+    }
+
     use super::*;
 
     /// #3450: a script that took left and right also holds them in standing

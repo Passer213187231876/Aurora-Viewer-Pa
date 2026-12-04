@@ -514,6 +514,21 @@ pub fn pan_speed(s: &Settings, pressure: f32, analog: bool, held: f32) -> f32 {
     min * (max / min).powf(fraction)
 }
 
+/// The dead zone of `vr_rise`, as the first-person sticks'.
+const RISE_DEAD_ZONE: f32 = 0.15;
+
+/// How far `device`'s right stick is pushed up, -1 to 1, past its dead
+/// zone: the headset's hand controllers' up and down in VR (`Motion::vr_rise`).
+pub fn vr_rise(device: &Device) -> f32 {
+    let Some(axis) = device.gamepad_sticks[1][1].filter(|axis| *axis < device.axis_count.min(AXES)) else {
+        return 0.0;
+    };
+    // a native pad's up is negative
+    let up = -finite(device.axes[axis], 0.0).clamp(-1.0, 1.0);
+    let past = ((up.abs() - RISE_DEAD_ZONE) / (1.0 - RISE_DEAD_ZONE)).max(0.0);
+    past * up.signum()
+}
+
 /// The share of full speed for a button held `held` seconds, on the pan's
 /// curve: from slowest / fastest up to 1 over the same time. The flycam's
 /// rise and fall buttons go through it, so a tap moves them finely too.
@@ -801,6 +816,10 @@ pub struct Motion {
     /// The sample is the headset's hand controllers' (`vr_hands`): their
     /// pan and flycam rise and fall ramp up while held (`button_ramp`).
     pub vr_hands: bool,
+    /// The hand controllers' right stick pushed up, -1 to 1 past its dead
+    /// zone (`vr_rise`): the view cannot tilt in VR, so its up and down fly
+    /// the flycam and pan the Avatar camera up and down instead.
+    pub vr_rise: f32,
 }
 
 impl Motion {
@@ -838,6 +857,7 @@ impl Motion {
             || self.reset_view
             || self.reset_zoom
             || self.avatar_zoom != 0.0
+            || self.vr_rise != 0.0
             || self.avatar_pan != 0.0
             || self.avatar_pan_side != 0.0
             || self.avatar_cycle != 0
@@ -1293,6 +1313,7 @@ impl Controller {
             rise_held,
             fall_held,
             vr_hands,
+            vr_rise: if vr_hands { vr_rise(d) } else { 0.0 },
             gamepad: d.is_gamepad,
             flycam_speed: (flycam && d.is_gamepad).then_some(flycam_speed),
             avatar_zoom: avatar_camera_pressure[0] - avatar_camera_pressure[1],
@@ -1368,6 +1389,34 @@ mod tests {
         assert!((later.rise_held - 0.1).abs() < 1e-6);
         device.button(1, false);
         assert_eq!(controller.sample_device(Some(&device), &s, true, false, 0.1).rise_held, 0.0);
+    }
+
+    #[test]
+    fn the_hand_controllers_right_stick_reads_up_and_down() {
+        let mut device = vr_hands::device();
+        assert_eq!(vr_rise(&device), 0.0);
+        // the right stick pushed up (a native pad's up is negative)
+        device.axes[3] = -1.0;
+        assert!((vr_rise(&device) - 1.0).abs() < 1e-6);
+        device.axes[3] = -0.1;
+        assert_eq!(vr_rise(&device), 0.0, "inside the dead zone");
+        device.axes[3] = 0.6;
+        assert!(vr_rise(&device) < 0.0, "pulled down: down");
+        device.axes[3] = f32::NAN;
+        assert_eq!(vr_rise(&device), 0.0);
+        // only the hand controllers' sample carries it
+        let s = Settings {
+            enabled: true,
+            ..Settings::gamepad_defaults()
+        };
+        device.axes[3] = -1.0;
+        let mut controller = Controller::default();
+        assert!(controller.sample_device(Some(&device), &s, false, false, 0.1).vr_rise > 0.9);
+        let mut pad = vr_hands::device();
+        pad.id = "pad".into();
+        pad.axes[3] = -1.0;
+        let mut controller = Controller::default();
+        assert_eq!(controller.sample_device(Some(&pad), &s, false, false, 0.1).vr_rise, 0.0);
     }
 
     #[test]

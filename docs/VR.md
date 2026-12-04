@@ -148,6 +148,12 @@ target (as the bumpers), A/B/X/Y are the gamepad's face buttons, the stick
 clicks are the stick buttons and the left menu button is Start. Their buttons
 are remapped on the Gamepad page.
 
+The view cannot tilt in VR, so the right stick's up and down, which tilt the
+camera on the desktop, move straight up and down instead: the flycam flies up
+and down (a full push as fast as the rise button), and in Avatar mode the
+camera pans up and down at the pan speeds below. In First person the head
+looks up and down. A gamepad's right stick keeps today's behaviour in VR.
+
 Preferences › Gamepad › **Controls in VR** chooses what drives VR:
 
 - **Touch controllers** (default): the headset's controllers, over any gamepad
