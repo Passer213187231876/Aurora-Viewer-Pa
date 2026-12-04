@@ -32,6 +32,14 @@ pub struct State {
     flycam_gamepad: bool,
     pub(super) running: bool,
     demo_started: bool,
+    /// The headset's hand controllers as a gamepad (`joystick::vr_hands`),
+    /// kept between frames so their presses count like a native pad's.
+    vr_hands: Option<crate::joystick::Device>,
+    /// This frame's hand controllers from the renderer, read when the frame
+    /// takes it (`App::frame`).
+    pub(super) vr_input: Option<aurora_render::HandControllers>,
+    /// The hand controllers drove last frame (logged when it changes).
+    vr_hands_on: bool,
 }
 
 impl App {
@@ -335,6 +343,39 @@ impl App {
         }
     }
 
+    /// The headset's hand controllers join the snapshot first, as one more
+    /// gamepad (`joystick::vr_hands`), while VR has them, the gamepad is on
+    /// and Preferences › Gamepad chose them for VR (else the chosen gamepad
+    /// drives VR, as outside it).
+    fn poll_vr_hands(&mut self) {
+        use crate::joystick::{VrController, vr_hands};
+        let gamepad = &self.settings.gamepad;
+        let chosen = gamepad.enabled && gamepad.vr_controller == VrController::Touch;
+        let hands = self.joystick.vr_input.filter(|_| chosen && self.vr_camera.is_some());
+        if hands.is_some() != self.joystick.vr_hands_on {
+            self.joystick.vr_hands_on = hands.is_some();
+            log::info!(
+                "VR hand controllers {}",
+                if hands.is_some() { "drive as the gamepad" } else { "let go" }
+            );
+        }
+        // (a snapshot the worker did not replace this frame still has it)
+        self.joystick.snapshot.devices.retain(|device| device.id != vr_hands::ID);
+        match hands {
+            Some(hands) => {
+                let device = self.joystick.vr_hands.get_or_insert_with(vr_hands::device);
+                vr_hands::apply(device, &hands);
+                self.joystick.snapshot.devices.insert(0, device.clone());
+                self.joystick.snapshot.updated = Some(Instant::now());
+            }
+            None => {
+                if let Some(device) = &mut self.joystick.vr_hands {
+                    vr_hands::release(device);
+                }
+            }
+        }
+    }
+
     pub(super) fn poll_joystick(&mut self, dt: f32) {
         if !self.panels.settings || !(self.focused || self.joystick.demo_started) {
             self.options_ui.cancel_joystick_capture();
@@ -351,6 +392,7 @@ impl App {
             Use::Gamepad
         };
         self.joystick.backend.poll(mode, &mut self.joystick.snapshot);
+        self.poll_vr_hands();
         if self.settings.migrate_legacy_gamepad(&self.joystick.snapshot) {
             self.settings.save();
         }
@@ -506,12 +548,22 @@ impl App {
                 let heading = glam::Vec3::new(forward.x, forward.y, 0.0).normalize_or(glam::Vec3::X);
                 cam.rotation = crate::joystick::flycam::Flycam::from_direction(cam.position, heading, glam::Vec3::Z, cam.fov).rotation;
             }
-            axes[2] += (f32::from(u8::from(m.rise)) - f32::from(u8::from(m.fall))) * 2.0;
             let profile = if self.joystick.flycam_gamepad {
                 &self.settings.gamepad
             } else {
                 &self.settings.joystick
             };
+            // the headset's hand controllers' rise and fall start fine and
+            // speed up while held, like their pan (`joystick::button_ramp`);
+            // any other pad keeps its full speed at once
+            let ramp = |held| {
+                if m.vr_hands {
+                    crate::joystick::button_ramp(profile, held)
+                } else {
+                    1.0
+                }
+            };
+            axes[2] += (f32::from(u8::from(m.rise)) * ramp(m.rise_held) - f32::from(u8::from(m.fall)) * ramp(m.fall_held)) * 2.0;
             if let Some(multiplier) = m.flycam_speed {
                 cam.step_with_speed(axes, profile, dt, multiplier);
             } else {

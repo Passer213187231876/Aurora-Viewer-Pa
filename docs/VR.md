@@ -2,8 +2,9 @@
 
 Click **VR View** in the toolbar and choose **First Person**, **Avatar Mode**, or **Flycam**.
 
-Keyboard and gamepad movement work while the headset view is active. VR hand
-controllers and in-headset menus are not implemented. No viewer UI, nameplates,
+Keyboard and gamepad movement work while the headset view is active. Meta's
+Touch controllers act as a gamepad (below, "Hand controllers"); pointing with
+them and in-headset menus are not implemented. No viewer UI, nameplates,
 worn HUDs, selection outlines or editing overlays appear in the headset.
 The desktop remains a left-eye mirror with an exit instruction.
 
@@ -137,6 +138,39 @@ CPU. Capture the Aurora window with OBS (PipeWire on Linux/Wayland; the native
 window source on other systems), using hardware encoding where available. The
 exit instruction is included. Capture/encoding adds overhead and the mirror
 cannot show headset streaming/compositor-only artifacts.
+
+## Hand controllers
+
+While the headset has the focus, its Touch controllers are read through OpenXR
+and act as a gamepad, with the gamepad's bindings and VR camera modes: left
+stick walks, right stick turns and orbits, triggers zoom, grips cycle the avatar
+target (as the bumpers), A/B/X/Y are the gamepad's face buttons, the stick
+clicks are the stick buttons and the left menu button is Start. Their buttons
+are remapped on the Gamepad page.
+
+Preferences › Gamepad › **Controls in VR** chooses what drives VR:
+
+- **Touch controllers** (default): the headset's controllers, over any gamepad
+  chosen on the page;
+- **Gamepad**: the gamepad chosen on the page, as outside VR; the Touch
+  controllers are ignored.
+
+Both need **Enable gamepad input** on: with it off, nothing of the gamepad's
+drives VR (the keyboard and mouse still do).
+
+The Touch controllers have no D-pad, where the camera's pan buttons are by
+default: bind **Pan up/down/left/right** to other buttons (B and X, for
+example) on the Gamepad page's Controls tab. The pan starts slow and speeds up
+while the button is held, exponentially, from **Slowest pan** (0.03 m/s) to
+**Fastest pan** (2 m/s) over **Time to the fastest pan** (2 s): a tap moves a
+few millimetres. A trigger bound to pan goes from the slowest to the fastest
+speed with its pressure instead. The flycam's rise and fall buttons (B and X
+by default) follow the same ramp, from 1.5 % of their full speed. These ramps
+are the Touch controllers' only: a gamepad pans at a steady 1 m/s and rises
+and falls at full speed, as before. Flying the avatar up and down is moved by the
+simulator, which keeps its own speed and momentum.
+
+Other controller profiles, haptics and pointing are not implemented.
 
 ## Movement and camera preferences
 

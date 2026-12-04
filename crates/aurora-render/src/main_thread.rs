@@ -1621,6 +1621,11 @@ impl Renderer {
     pub fn vr_head_pose(&self) -> Option<crate::HeadPose> {
         self.vr.head_pose()
     }
+    /// The headset's hand controllers; None on focus loss, a stale sample,
+    /// no controller or contention.
+    pub fn vr_hands(&self) -> Option<crate::HandControllers> {
+        self.vr.hands()
+    }
     /// The VR runtime announced it is closing (SteamVR quit by the user): VR
     /// is over for this renderer. The device was opened through the runtime,
     /// which ends the process a few seconds later unless this renderer is

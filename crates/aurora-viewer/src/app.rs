@@ -12408,6 +12408,9 @@ impl App {
             return;
         };
         self.options_ui.vr_default_resolution = gfx.renderer.vr_default_resolution();
+        // read with the head pose: the joystick poll runs while the frame
+        // holds the renderer
+        self.joystick.vr_input = gfx.renderer.vr_hands();
         if let Some(pose) = gfx.renderer.vr_head_pose() {
             if self.vr_reference_generation.is_some_and(|previous| previous != pose.generation) {
                 self.vr_rebase_reference(false);

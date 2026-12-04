@@ -167,7 +167,7 @@ mod water_optics;
 mod water_wake;
 pub use rt_shadows::LampQuality;
 pub use thumbnail::{THUMBNAIL_MAX, Thumbnail};
-pub use vr_control::{HeadPose, VrState};
+pub use vr_control::{HandButton, HandControllers, HeadPose, VrState};
 /// Whether a VR headset is ready now (`xr_device::headset_ready`), for the
 /// restart that brings VR when the headset came after startup; not probed
 /// on macOS yet (its Metal path is unvalidated).
@@ -188,6 +188,8 @@ mod xr_device;
 mod xr_device;
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 mod xr_frame;
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+mod xr_input;
 pub use water_effects::{RAIN_GROUND_SIZE, RainGround, WaterEffects, WaterEvent, WaterGround};
 
 pub use arena::MeshAlloc;

@@ -627,7 +627,14 @@ fn device_dropdown(cx: &mut Cx, gamepad: bool) {
                 changed |= ui
                     .selectable_value(&mut profile.device, String::new(), tr!("joystick-first-device"))
                     .changed();
-                for d in st.joystick.devices.iter().filter(|device| device.is_gamepad == gamepad) {
+                // (the headset's hand controllers are chosen for VR below,
+                // not here: they exist only while the headset is on)
+                for d in st
+                    .joystick
+                    .devices
+                    .iter()
+                    .filter(|device| device.is_gamepad == gamepad && device.id != crate::joystick::vr_hands::ID)
+                {
                     changed |= ui.selectable_value(&mut profile.device, d.id.clone(), &d.name).changed();
                 }
             });
@@ -1072,11 +1079,42 @@ pub fn gamepad_page(cx: &mut Cx, tab: usize) {
             tr!("joystick-enable-gamepad-hint"),
             &field!(gamepad.enabled),
         );
+        use crate::joystick::VrController;
+        cx.choice(
+            tr!("joystick-vr-controller"),
+            tr!("joystick-vr-controller-hint"),
+            &field!(gamepad.vr_controller),
+            &[
+                (VrController::Touch, tr!("joystick-vr-controller-touch"), false),
+                (VrController::Gamepad, tr!("joystick-vr-controller-gamepad"), false),
+            ],
+        );
         cx.group(tr!("joystick-avatar-mode"), |cx| {
             gamepad_camera_gain(cx, 0, 5);
             gamepad_camera_gain(cx, 0, 4);
             gamepad_camera_inversion(cx, 0, 5);
             gamepad_camera_inversion(cx, 0, 4);
+            cx.slider(
+                tr!("joystick-pan-min-speed"),
+                tr!("joystick-pan-speed-hint"),
+                &field!(gamepad.gamepad_pan_min_speed),
+                0.01..=0.5,
+                " m/s",
+            );
+            cx.slider(
+                tr!("joystick-pan-max-speed"),
+                tr!("joystick-pan-speed-hint"),
+                &field!(gamepad.gamepad_pan_max_speed),
+                0.5..=5.0,
+                " m/s",
+            );
+            cx.slider(
+                tr!("joystick-pan-ramp-time"),
+                tr!("joystick-pan-ramp-time-hint"),
+                &field!(gamepad.gamepad_pan_ramp_time),
+                0.0..=5.0,
+                " s",
+            );
         });
         cx.group(tr!("joystick-first-person-mode"), |cx| {
             gamepad_camera_gain(cx, 2, 5);

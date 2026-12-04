@@ -38,11 +38,74 @@ impl HeadPose {
     }
 }
 
+/// The headset's hand controllers, read once a frame while the headset has
+/// the focus (`xr_input`). Sticks are OpenXR's: x right, y up, -1 to 1;
+/// triggers and grips 0 to 1. `[left, right]`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HandControllers {
+    pub sticks: [glam::Vec2; 2],
+    pub triggers: [f32; 2],
+    pub grips: [f32; 2],
+    /// One bit per [`HandButton`].
+    pub buttons: u16,
+    /// The runtime has a controller on that hand.
+    pub active: [bool; 2],
+    pub sampled: std::time::Instant,
+}
+
+/// The hand controllers' buttons, as bits of [`HandControllers::buttons`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum HandButton {
+    /// Right hand, lower face button (Touch A).
+    A,
+    /// Right hand, upper face button (Touch B).
+    B,
+    /// Left hand, lower face button (Touch X).
+    X,
+    /// Left hand, upper face button (Touch Y).
+    Y,
+    LeftStick,
+    RightStick,
+    /// Left hand's menu button (the right one is the runtime's).
+    Menu,
+}
+
+impl HandButton {
+    pub const ALL: [Self; 7] = [Self::A, Self::B, Self::X, Self::Y, Self::LeftStick, Self::RightStick, Self::Menu];
+    pub fn bit(self) -> u16 {
+        1 << self as u8
+    }
+}
+
+impl HandControllers {
+    pub fn fresh(&self) -> bool {
+        self.sampled.elapsed() <= std::time::Duration::from_millis(250)
+    }
+    pub fn pressed(&self, button: HandButton) -> bool {
+        self.buttons & button.bit() != 0
+    }
+    /// Non-finite values (a runtime's glitch) read as released.
+    pub fn sanitized(mut self) -> Self {
+        for stick in &mut self.sticks {
+            if !stick.is_finite() {
+                *stick = glam::Vec2::ZERO;
+            }
+            *stick = stick.clamp(glam::Vec2::splat(-1.0), glam::Vec2::ONE);
+        }
+        for value in self.triggers.iter_mut().chain(&mut self.grips) {
+            *value = if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.0 };
+        }
+        self
+    }
+}
+
 pub(crate) struct Control {
     wanted: AtomicBool,
     state: AtomicU8,
     focused: AtomicBool,
     head_pose: Mutex<Option<HeadPose>>,
+    hands: Mutex<Option<HandControllers>>,
     reference: AtomicU64,
     default_resolution: AtomicU64,
     /// The runtime announced it is going away (`xr_frame::runtime_leaving`):
@@ -56,6 +119,7 @@ impl Control {
             wanted: AtomicBool::new(false),
             focused: AtomicBool::new(false),
             head_pose: Mutex::new(None),
+            hands: Mutex::new(None),
             reference: AtomicU64::new(0),
             default_resolution: AtomicU64::new(0),
             runtime_lost: AtomicBool::new(false),
@@ -101,6 +165,23 @@ impl Control {
             *head = Some(pose);
         }
     }
+    /// The hand controllers' latest inputs; None on focus loss, a stale
+    /// sample, no controller, or contention.
+    pub fn hands(&self) -> Option<HandControllers> {
+        if !self.focused() {
+            return None;
+        }
+        self.hands
+            .try_lock()
+            .ok()
+            .and_then(|hands| *hands)
+            .filter(|hands| hands.fresh() && hands.active.iter().any(|&on| on))
+    }
+    pub fn set_hands(&self, hands: Option<HandControllers>) {
+        if let Ok(mut held) = self.hands.try_lock() {
+            *held = hands.map(HandControllers::sanitized);
+        }
+    }
     pub fn runtime_lost(&self) -> bool {
         self.runtime_lost.load(Ordering::Acquire)
     }
@@ -138,6 +219,7 @@ impl Control {
         if let Ok(mut head) = self.head_pose.try_lock() {
             *head = None;
         }
+        self.set_hands(None);
         self.focused.store(false, Ordering::Release);
         self.state.store(
             if on {
@@ -165,6 +247,7 @@ impl Control {
         if let Ok(mut head) = self.head_pose.try_lock() {
             *head = None;
         }
+        self.set_hands(None);
         self.state
             .store(if failed { VrState::Failed } else { VrState::Off } as u8, Ordering::Release);
     }

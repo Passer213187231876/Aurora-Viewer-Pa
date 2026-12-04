@@ -11525,6 +11525,7 @@ impl Backend {
             packet.params.vr_rig,
             packet.params.vr_revision,
         );
+        self.vr.set_hands(world.session.hand_state);
         let focused = world.session.focused
             && frame
                 .as_ref()

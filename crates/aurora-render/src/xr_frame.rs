@@ -64,6 +64,15 @@ pub(crate) struct Session {
     /// The runtime is going away (`runtime_gone`): set when `begin` ends
     /// the session for that reason.
     pub runtime_lost: bool,
+    /// The hand controllers' actions; None when the runtime refused them
+    /// (VR still works with the keyboard, the mouse and a gamepad).
+    hands: Option<crate::xr_input::Hands>,
+    /// The hand controllers this frame, read in `begin` while focused.
+    pub hand_state: Option<crate::HandControllers>,
+    /// A failed read of the hand controllers was logged (once a session).
+    hands_failed: bool,
+    /// For the log: the hands last read active.
+    hands_logged: [bool; 2],
 }
 
 /// Whether an OpenXR call failed because the runtime itself is gone (closed
@@ -197,6 +206,10 @@ impl Session {
         }
         let local = session.create_reference_space(xr::ReferenceSpaceType::LOCAL, xr::Posef::IDENTITY)?;
         let head = session.create_reference_space(xr::ReferenceSpaceType::VIEW, xr::Posef::IDENTITY)?;
+        // attached before the session begins: the set cannot change after
+        let hands = crate::xr_input::Hands::new(instance, &session)
+            .inspect_err(|e| log::warn!("XR world: no hand controllers ({e}); keyboard, mouse and gamepad still work"))
+            .ok();
         let mut swap_usage =
             xr::SwapchainUsageFlags::COLOR_ATTACHMENT | xr::SwapchainUsageFlags::TRANSFER_SRC | xr::SwapchainUsageFlags::SAMPLED;
         let mut eye_usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING;
@@ -328,6 +341,10 @@ impl Session {
             device: device.clone(),
             queue: queue.clone(),
             runtime_lost: false,
+            hands,
+            hand_state: None,
+            hands_failed: false,
+            hands_logged: [false; 2],
         })
     }
     pub fn request_stop(&mut self) {
@@ -377,6 +394,11 @@ impl Session {
                     xr::SessionState::EXITING | xr::SessionState::LOSS_PENDING => return Err("XR session finished".into()),
                     _ => {}
                 }
+            } else if let xr::Event::InteractionProfileChanged(e) = event
+                && e.session() == self.session.as_raw()
+                && let Some(hands) = &self.hands
+            {
+                log::info!("XR world: controllers now {}", hands.profiles(instance, &self.session));
             } else if let xr::Event::ReferenceSpaceChangePending(e) = event
                 && e.session() == self.session.as_raw()
                 && e.reference_space_type() == xr::ReferenceSpaceType::LOCAL
@@ -403,6 +425,24 @@ impl Session {
         }
         let frame = self.waiter.wait()?;
         self.stream.begin()?;
+        // the runtime gives the hand controllers to the focused session only
+        self.hand_state = match &self.hands {
+            Some(hands) if self.focused => match hands.read(&self.session) {
+                Ok(state) => Some(state),
+                Err(e) => {
+                    if !std::mem::replace(&mut self.hands_failed, true) {
+                        log::warn!("XR world: hand controllers not read: {e}");
+                    }
+                    None
+                }
+            },
+            _ => None,
+        };
+        let active = self.hand_state.map_or([false; 2], |h| h.active);
+        if active != self.hands_logged {
+            log::info!("XR world: hand controllers read, active left {} right {}", active[0], active[1]);
+            self.hands_logged = active;
+        }
         let (flags, views) = self.session.locate_views(VIEWS, frame.predicted_display_time, &self.local)?;
         if !frame.should_render
             || views.len() != 2

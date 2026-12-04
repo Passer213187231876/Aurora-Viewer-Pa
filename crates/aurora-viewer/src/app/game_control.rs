@@ -106,9 +106,13 @@ impl App {
         }
         self.game_control_demo();
         let focused = self.focused || self.game_control.demo_started;
+        // the headset's hand controllers drive Aurora's gamepad, not the
+        // region's Game Controls
+        let devices = &self.joystick.snapshot.devices;
+        let skip = usize::from(devices.first().is_some_and(|d| d.id == crate::joystick::vr_hands::ID));
         self.game_control
             .engine
-            .update_controllers(&self.joystick.snapshot.devices, &self.settings.game_control, focused);
+            .update_controllers(&devices[skip..], &self.settings.game_control, focused);
         self.game_control_preferences();
         let gc = &mut self.game_control;
         if let Some(fps) = self.world.sim_fps {

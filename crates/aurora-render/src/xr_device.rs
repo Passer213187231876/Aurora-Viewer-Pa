@@ -76,6 +76,9 @@ impl Graphics {
         }
         let mut extensions = xr::ExtensionSet::default();
         extensions.khr_vulkan_enable2 = true;
+        // Quest 3's controllers (Touch Plus): their own profile, bound like
+        // the Touch's when the runtime offers it (xr_input)
+        extensions.meta_touch_controller_plus = available.meta_touch_controller_plus;
         let xr = entry.create_instance(
             &xr::ApplicationInfo {
                 application_name: "Aurora Vulkan interoperability",

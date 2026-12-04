@@ -18,6 +18,7 @@ mod backend;
 mod bindings;
 pub mod capture;
 pub mod flycam;
+pub mod vr_hands;
 mod zoom;
 
 pub use backend::{Backend, Use};
@@ -63,6 +64,16 @@ pub enum GamepadStyle {
     Xbox,
     Playstation,
     Generic,
+}
+
+/// What drives the gamepad's controls while the headset is on: its own
+/// hand controllers (`vr_hands`) or the gamepad chosen above, as outside VR.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VrController {
+    #[default]
+    Touch,
+    Gamepad,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -397,6 +408,16 @@ pub struct Settings {
     pub gamepad_avatar_pan_right_button: i8,
     pub gamepad_avatar_next_button: i8,
     pub gamepad_avatar_previous_button: i8,
+    /// The avatar camera's pan with the headset's hand controllers
+    /// (`pan_speed`; any other pad pans at a flat 1 m/s), in metres per
+    /// second: a button starts at the slowest and speeds up to the fastest over
+    /// `gamepad_pan_ramp_time` seconds held; a trigger or an axis goes from
+    /// the slowest to the fastest with its pressure.
+    pub gamepad_pan_min_speed: f32,
+    pub gamepad_pan_max_speed: f32,
+    pub gamepad_pan_ramp_time: f32,
+    /// In VR, the headset's hand controllers or the gamepad.
+    pub vr_controller: VrController,
 }
 
 impl Default for Settings {
@@ -452,8 +473,52 @@ impl Default for Settings {
             gamepad_avatar_pan_right_button: -1,
             gamepad_avatar_next_button: -1,
             gamepad_avatar_previous_button: -1,
+            gamepad_pan_min_speed: PAN_MIN_SPEED,
+            gamepad_pan_max_speed: PAN_MAX_SPEED,
+            gamepad_pan_ramp_time: PAN_RAMP_TIME,
+            vr_controller: VrController::Touch,
         }
     }
+}
+
+/// The headset's hand controllers' pan defaults: a tap moves a few millimetres, a button held two
+/// seconds pans at 2 m/s (Aurora's own: Firestorm's gamepad has no
+/// pan buttons).
+pub const PAN_MIN_SPEED: f32 = 0.03;
+pub const PAN_MAX_SPEED: f32 = 2.0;
+pub const PAN_RAMP_TIME: f32 = 2.0;
+
+/// The avatar camera's pan speed in metres per second, for a control at
+/// `pressure` (0 to 1) held for `held` seconds. Exponential from the
+/// slowest to the fastest, so each step of the way multiplies the speed by
+/// the same amount: fine near the start, fast at the end. An analog control
+/// (a trigger, an axis) takes its place on that curve from its pressure, a
+/// button from how long it has been held.
+pub fn pan_speed(s: &Settings, pressure: f32, analog: bool, held: f32) -> f32 {
+    let pressure = finite(pressure, 0.0).clamp(0.0, 1.0);
+    if pressure <= 0.0 {
+        return 0.0;
+    }
+    let min = finite(s.gamepad_pan_min_speed, PAN_MIN_SPEED).clamp(0.005, 1.0);
+    let max = finite(s.gamepad_pan_max_speed, PAN_MAX_SPEED).clamp(min, 10.0);
+    let fraction = if analog {
+        pressure
+    } else {
+        let ramp = finite(s.gamepad_pan_ramp_time, PAN_RAMP_TIME).max(0.0);
+        if ramp > 0.0 {
+            (finite(held, 0.0) / ramp).clamp(0.0, 1.0)
+        } else {
+            1.0
+        }
+    };
+    min * (max / min).powf(fraction)
+}
+
+/// The share of full speed for a button held `held` seconds, on the pan's
+/// curve: from slowest / fastest up to 1 over the same time. The flycam's
+/// rise and fall buttons go through it, so a tap moves them finely too.
+pub fn button_ramp(s: &Settings, held: f32) -> f32 {
+    pan_speed(s, 1.0, false, held) / pan_speed(s, 1.0, true, 0.0)
 }
 
 impl Settings {
@@ -685,9 +750,16 @@ pub struct Snapshot {
 
 impl Snapshot {
     fn select(&self, s: &Settings, matches: impl Fn(&Device) -> bool) -> Option<&Device> {
+        // the headset's hand controllers, while it has them, whichever pad
+        // the preferences chose (vr_hands)
         self.devices
             .iter()
-            .find(|device| matches(device) && (s.device.is_empty() || device.id == s.device))
+            .find(|device| device.id == vr_hands::ID && matches(device))
+            .or_else(|| {
+                self.devices
+                    .iter()
+                    .find(|device| matches(device) && (s.device.is_empty() || device.id == s.device))
+            })
     }
 
     pub fn selected_joystick(&self, s: &Settings) -> Option<&Device> {
@@ -719,9 +791,16 @@ pub struct Motion {
     pub gamepad: bool,
     pub flycam_speed: Option<f32>,
     pub avatar_zoom: f32,
+    /// The avatar camera's pan, up and left, in metres per second.
     pub avatar_pan: f32,
     pub avatar_pan_side: f32,
     pub avatar_cycle: i8,
+    /// Seconds `rise` and `fall` have been held before this sample.
+    pub rise_held: f32,
+    pub fall_held: f32,
+    /// The sample is the headset's hand controllers' (`vr_hands`): their
+    /// pan and flycam rise and fall ramp up while held (`button_ramp`).
+    pub vr_hands: bool,
 }
 
 impl Motion {
@@ -781,6 +860,10 @@ pub struct Controller {
     zoom_pressure_armed: [bool; 2],
     flycam_speed_armed: [bool; 2],
     avatar_camera_armed: [bool; 6],
+    /// Seconds each pan direction (up, down, left, right) has been held.
+    pan_held: [f32; 4],
+    /// Seconds the rise and fall buttons have been held (`button_ramp`).
+    vertical_held: [f32; 2],
     flycam_speed_owner: Option<usize>,
     zoom_reset: zoom::ResetGesture,
 }
@@ -830,6 +913,8 @@ impl Controller {
         self.zoom_pressure_armed = [false; 2];
         self.flycam_speed_armed = [false; 2];
         self.avatar_camera_armed = [false; 6];
+        self.pan_held = [0.0; 4];
+        self.vertical_held = [0.0; 2];
         self.flycam_speed_owner = None;
         self.zoom_reset = Default::default();
     }
@@ -949,7 +1034,7 @@ impl Controller {
                 },
             )
         };
-        let mut avatar_camera_pressure = if !flycam && d.is_gamepad {
+        let avatar_camera_bindings = if !flycam && d.is_gamepad {
             (if first_person {
                 [s.first_person.zoom_in_button, s.first_person.zoom_out_button, -1, -1, -1, -1]
             } else {
@@ -962,15 +1047,33 @@ impl Controller {
                     s.gamepad_avatar_pan_right_button,
                 ]
             })
-            .map(|binding| pressure(resolve_binding(d, binding)))
+            .map(|binding| resolve_binding(d, binding))
         } else {
-            [0.0; 6]
+            [-1; 6]
         };
+        let mut avatar_camera_pressure = avatar_camera_bindings.map(pressure);
         for (armed, value) in self.avatar_camera_armed.iter_mut().zip(&mut avatar_camera_pressure) {
             *armed |= *value <= 0.005;
             if !*armed {
                 *value = 0.0;
             }
+        }
+        // the headset's hand controllers turn the pan's pressures into
+        // ramped speeds (`pan_speed`); a D-pad reported as a hat axis is
+        // still a button. Any other pad keeps the pressure as its speed, a
+        // flat 1 m/s, as before them.
+        let vr_hands = d.id == vr_hands::ID;
+        let mut pan = [0.0; 4];
+        for (i, speed) in pan.iter_mut().enumerate() {
+            let binding = avatar_camera_bindings[i + 2];
+            let analog = button_axis(binding).is_some_and(|(axis, _)| !d.gamepad_dpad.contains(&Some(axis)));
+            let value = avatar_camera_pressure[i + 2];
+            *speed = if vr_hands {
+                pan_speed(s, value, analog, self.pan_held[i])
+            } else {
+                value
+            };
+            self.pan_held[i] = if value > 0.0 { self.pan_held[i] + dt.clamp(0.0, 0.2) } else { 0.0 };
         }
         let mut flycam_speed_pressure = if flycam && d.is_gamepad {
             [
@@ -1142,6 +1245,31 @@ impl Controller {
                 *v = 0.0;
             }
         }
+        let rise = held(resolve_binding(
+            d,
+            if first_person {
+                s.first_person.rise_button
+            } else if d.is_gamepad && flycam && s.flycam_rise_button != INHERIT_BUTTON {
+                s.flycam_rise_button
+            } else {
+                s.rise_button
+            },
+        ));
+        let fall = held(resolve_binding(
+            d,
+            if first_person {
+                s.first_person.fall_button
+            } else if d.is_gamepad && flycam && s.flycam_fall_button != INHERIT_BUTTON {
+                s.flycam_fall_button
+            } else {
+                s.fall_button
+            },
+        ));
+        let [rise_held, fall_held] = self.vertical_held;
+        let (rise_held, fall_held) = (if rise { rise_held } else { 0.0 }, if fall { fall_held } else { 0.0 });
+        for (time, on) in self.vertical_held.iter_mut().zip([rise, fall]) {
+            *time = if on { *time + dt.clamp(0.0, 0.2) } else { 0.0 };
+        }
         Motion {
             yaw_input: target[5] != 0.0,
             axes: self.filtered,
@@ -1160,31 +1288,16 @@ impl Controller {
                 )),
             jump,
             jump_pressed,
-            rise: held(resolve_binding(
-                d,
-                if first_person {
-                    s.first_person.rise_button
-                } else if d.is_gamepad && flycam && s.flycam_rise_button != INHERIT_BUTTON {
-                    s.flycam_rise_button
-                } else {
-                    s.rise_button
-                },
-            )),
-            fall: held(resolve_binding(
-                d,
-                if first_person {
-                    s.first_person.fall_button
-                } else if d.is_gamepad && flycam && s.flycam_fall_button != INHERIT_BUTTON {
-                    s.flycam_fall_button
-                } else {
-                    s.fall_button
-                },
-            )),
+            rise,
+            fall,
+            rise_held,
+            fall_held,
+            vr_hands,
             gamepad: d.is_gamepad,
             flycam_speed: (flycam && d.is_gamepad).then_some(flycam_speed),
             avatar_zoom: avatar_camera_pressure[0] - avatar_camera_pressure[1],
-            avatar_pan: avatar_camera_pressure[2] - avatar_camera_pressure[3],
-            avatar_pan_side: avatar_camera_pressure[4] - avatar_camera_pressure[5],
+            avatar_pan: pan[0] - pan[1],
+            avatar_pan_side: pan[2] - pan[3],
             avatar_cycle: if !flycam && !first_person && d.is_gamepad {
                 i8::from(pressed(resolve_binding(d, s.gamepad_avatar_next_button)))
                     - i8::from(pressed(resolve_binding(d, s.gamepad_avatar_previous_button)))
@@ -1198,6 +1311,114 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_pan_button_speeds_up_exponentially_to_the_fastest() {
+        let s = Settings::gamepad_defaults();
+        assert_eq!(pan_speed(&s, 0.0, false, 5.0), 0.0, "released: no pan");
+        assert_eq!(pan_speed(&s, 1.0, false, 0.0), PAN_MIN_SPEED, "a tap pans at the slowest");
+        let half = pan_speed(&s, 1.0, false, PAN_RAMP_TIME / 2.0);
+        assert!(
+            (half - (PAN_MIN_SPEED * PAN_MAX_SPEED).sqrt()).abs() < 1e-4,
+            "halfway: the geometric mean, {half}"
+        );
+        assert!((pan_speed(&s, 1.0, false, PAN_RAMP_TIME) - PAN_MAX_SPEED).abs() < 1e-4);
+        assert!(
+            (pan_speed(&s, 1.0, false, 60.0) - PAN_MAX_SPEED).abs() < 1e-4,
+            "never past the fastest"
+        );
+        let instant = Settings {
+            gamepad_pan_ramp_time: 0.0,
+            ..s.clone()
+        };
+        assert!(
+            (pan_speed(&instant, 1.0, false, 0.0) - PAN_MAX_SPEED).abs() < 1e-4,
+            "no ramp: straight to the fastest"
+        );
+    }
+
+    #[test]
+    fn a_held_rise_button_ramps_from_a_fine_start_to_full_speed() {
+        let s = Settings::gamepad_defaults();
+        assert!((button_ramp(&s, 0.0) - PAN_MIN_SPEED / PAN_MAX_SPEED).abs() < 1e-5);
+        assert!(button_ramp(&s, 0.5) < button_ramp(&s, 1.0));
+        assert!((button_ramp(&s, PAN_RAMP_TIME) - 1.0).abs() < 1e-5);
+        let instant = Settings {
+            gamepad_pan_ramp_time: 0.0,
+            ..s.clone()
+        };
+        assert_eq!(button_ramp(&instant, 0.0), 1.0);
+        // the controller counts how long the flycam rise button is held
+        let mut device = Device::gamepad(
+            "pad".into(),
+            "Pad".into(),
+            6,
+            [[Some(0), Some(1)], [Some(2), Some(3)]],
+            [Some(4), Some(5)],
+            GamepadStyle::Xbox,
+            vec![GamepadButton::South, GamepadButton::East, GamepadButton::West, GamepadButton::North],
+        );
+        let s = Settings { enabled: true, ..s };
+        let mut controller = Controller::default();
+        controller.sample_device(Some(&device), &s, true, false, 0.1);
+        device.button(1, true); // East: flycam rise
+        let first = controller.sample_device(Some(&device), &s, true, false, 0.1);
+        assert!(first.rise && first.rise_held == 0.0, "a new press starts at the slowest");
+        let later = controller.sample_device(Some(&device), &s, true, false, 0.1);
+        assert!((later.rise_held - 0.1).abs() < 1e-6);
+        device.button(1, false);
+        assert_eq!(controller.sample_device(Some(&device), &s, true, false, 0.1).rise_held, 0.0);
+    }
+
+    #[test]
+    fn only_the_headset_controllers_ramp_the_pan() {
+        let s = Settings {
+            enabled: true,
+            gamepad_avatar_pan_up_button: AUTO_EAST,
+            ..Settings::gamepad_defaults()
+        };
+        let pad = Device::gamepad(
+            "pad".into(),
+            "Pad".into(),
+            6,
+            [[Some(0), Some(1)], [Some(2), Some(3)]],
+            [Some(4), Some(5)],
+            GamepadStyle::Xbox,
+            vec![GamepadButton::South, GamepadButton::East, GamepadButton::West, GamepadButton::North],
+        );
+        // a desktop pad pans at a flat 1 m/s at once, as before the ramp
+        for (mut device, first) in [(pad, 1.0), (vr_hands::device(), PAN_MIN_SPEED)] {
+            let mut controller = Controller::default();
+            controller.sample_device(Some(&device), &s, false, false, 0.1);
+            let east = device
+                .gamepad_buttons
+                .iter()
+                .position(|button| *button == GamepadButton::East)
+                .expect("East");
+            device.button(east, true);
+            let motion = controller.sample_device(Some(&device), &s, false, false, 0.1);
+            assert_eq!(motion.avatar_pan, first, "{}", device.id);
+            assert_eq!(motion.vr_hands, device.id == vr_hands::ID);
+        }
+    }
+
+    #[test]
+    fn an_analog_pan_follows_its_pressure_and_ignores_the_hold() {
+        let s = Settings::gamepad_defaults();
+        let light = pan_speed(&s, 0.1, true, 10.0);
+        assert!(light > PAN_MIN_SPEED && light < 0.05, "a light touch stays fine: {light}");
+        assert!((pan_speed(&s, 1.0, true, 0.0) - PAN_MAX_SPEED).abs() < 1e-4);
+        // each tenth of the travel multiplies the speed by the same factor
+        let ratio = |p: f32| pan_speed(&s, p + 0.1, true, 0.0) / pan_speed(&s, p, true, 0.0);
+        assert!((ratio(0.2) - ratio(0.7)).abs() < 1e-3);
+        // settings out of range or broken fall back to sane bounds
+        let broken = Settings {
+            gamepad_pan_min_speed: f32::NAN,
+            gamepad_pan_max_speed: 0.0,
+            ..s
+        };
+        assert_eq!(pan_speed(&broken, 1.0, true, 0.0), PAN_MIN_SPEED);
+    }
 
     #[test]
     fn vr_forward_zone_keeps_small_side_input_out_of_digital_walk() {

@@ -2556,7 +2556,9 @@ output is not presented and has no egui frame; the caller remains responsible fo
 its draw lists and GPU synchronization. Independent eyes must have independent
 persistent rendering histories; this API does not make one renderer safe to
 alternate between eyes. `vr_control.rs` holds atomic start/stop requests and observable state, keeping
-session ownership on the render worker. The toolbar toggles requests and native
+session ownership on the render worker. `xr_input.rs` owns the session's OpenXR action set for the
+hand controllers (Meta Touch bindings), attached when the session is made and read once a frame while
+it is focused; `vr_control` hands the result (`HandControllers`) to the viewer like the head pose. The toolbar toggles requests and native
 Escape handling takes priority over UI; the desktop camera is restored afterward.
 The initial anchor preserves camera position and horizontal heading while removing
 desktop pitch/roll. Only headset yaw is recentered: entry pitch/roll remain
@@ -4056,6 +4058,9 @@ the default speed according to trigger pressure. The first trigger pressed
 owns speed adjustment until it is released, and the configured default speed
 resumes after release.
 `joystick/bindings.rs` resolves Gamepad mappings for preferences and sampling.
+`joystick/vr_hands.rs` plays the headset's hand controllers as one more gamepad
+device (sticks, triggers, grips as bumpers, A/B/X/Y, stick clicks, menu as Start),
+listed first and chosen over any pad while VR has them.
 Each profile arms and samples independently. When both send input in one
 frame, gamepad input takes priority. Flycam keeps the profile that entered it.
 Older enabled gamepad profiles migrate from Joystick to Gamepad while preserving
